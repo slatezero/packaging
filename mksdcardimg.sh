@@ -91,7 +91,9 @@ echo "layout (MiB) : boot $BOOT_MB, spare $SPARE_MB, system $SYS_MB, data $DATA_
 # boot files
 mkdir "$WORK/boot"
 STRIP=0
-tar -tf "$BOOT_TAR" | head -1 | grep -q '^\(\./\)\?boot/' && STRIP=1
+if [ -n "$(tar -tf "$BOOT_TAR" | sed -n '1{s|^\./||; /^boot\//p}; q')" ]; then
+    STRIP=1
+fi
 tar -xf "$BOOT_TAR" -C "$WORK/boot" --strip-components=$STRIP
 cp "$FW_DIR/bootcode.bin" "$FW_DIR/start.elf" "$FW_DIR/fixup.dat" "$WORK/boot/"
 [ -f "$FW_DIR/LICENCE.broadcom" ] && cp "$FW_DIR/LICENCE.broadcom" "$WORK/boot/"
@@ -133,7 +135,7 @@ parted -s "$OUT" mklabel msdos \
     mkpart logical ext4  "${P6}MiB" "${P6E}MiB" \
     set 1 boot on
 
-put() { dd if="$1" of="$OUT" bs=1M seek="$2" conv=notrunc,sparse status=none; }
+put() { dd if="$1" of="$OUT" bs=1M seek="$2" conv=notrunc; }
 put "$WORK/boot.part"  "$P1"
 put "$SYSTEM_IMG"      "$P3"
 put "$WORK/data.part"  "$P5"
