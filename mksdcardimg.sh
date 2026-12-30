@@ -1,18 +1,23 @@
 #!/bin/bash
-# Build a flashable SD card image (boot, system, data, cache) for the Pi Zero W.
-# Needs no root and no loop devices. Requires: parted, mtools, dosfstools,
-# e2fsprogs, tar, and optionally xz.
+# Build an SD card image for the pi zero w with firmware.
+# Needs parted, mtools, dosfstools, e2fsprogs, tar, and xz
 #
 # usage: mksdcardimg.sh -f FIRMWARE_DIR [-p PRODUCT_OUT] [-o OUTPUT.img] [-z]
 #                       [--data-mb N] [--cache-mb N] [--boot-mb N]
 #
-# FIRMWARE_DIR must hold bootcode.bin, start.elf and fixup.dat.
+# Point -b to the compiled boot tarball, and -s to the compiled system image.
+#
+# FIRMWARE_DIR (fw/ by default) must hold bootcode.bin, start.elf, fixup.dat
+# and LICENCE.broadcom and other firmware excluding overlays, devicetrees and kernels.
+# The firmware currently in fw/ is from b1a7f4a of raspberrypi/firmware
 
 set -euo pipefail
 
 PRODUCT_OUT="${ANDROID_PRODUCT_OUT:-out/target/product/zerow}"
-FW_DIR=""
+FW_DIR="fw"
 OUT=""
+BOOT_TAR=""
+SYSTEM_IMG=""
 COMPRESS=0
 BOOT_MB=128
 SPARE_MB=32
@@ -26,13 +31,15 @@ die() { echo "error: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
     case "$1" in
         -f) FW_DIR="$2"; shift 2;;
+        -b) BOOT_TAR="$2"; shift 2;;
+        -s) SYSTEM_IMG="$2"; shift 2;;
         -p) PRODUCT_OUT="$2"; shift 2;;
         -o) OUT="$2"; shift 2;;
         -z) COMPRESS=1; shift;;
         --data-mb) DATA_MB="$2"; shift 2;;
         --cache-mb) CACHE_MB="$2"; shift 2;;
         --boot-mb) BOOT_MB="$2"; shift 2;;
-        -h|--help) sed -n 2,10p "$0"; exit 0;;
+        -h|--help) sed -n 2,12p "$0" | sed 's/^# \?//'; exit 0;;
         *) die "unknown option $1";;
     esac
 done
@@ -45,11 +52,16 @@ for t in parted mcopy mkfs.vfat mkfs.ext4 tar dd truncate; do
     command -v "$t" >/dev/null || die "missing tool: $t"
 done
 
-SYSTEM_IMG="$PRODUCT_OUT/system.img"
-BOOT_TAR=$(ls "$PRODUCT_OUT"/boot.tar.* 2>/dev/null | head -1 || true)
-[ -f "$SYSTEM_IMG" ] || die "$SYSTEM_IMG not found (mka systemimage)"
-[ -n "$BOOT_TAR" ] || die "no boot.tar.* in $PRODUCT_OUT (mka boottarball)"
-[ -n "$OUT" ] || OUT="$PRODUCT_OUT/zerow-sdcard.img"
+[ -n "$SYSTEM_IMG" ] || SYSTEM_IMG="$PRODUCT_OUT/system.img"
+if [ -z "$BOOT_TAR" ]; then
+    BOOT_TAR=$(ls "$PRODUCT_OUT"/boot.tar.* 2>/dev/null | head -1 || true)
+    [ -n "$BOOT_TAR" ] || die "no boot.tar.* in $PRODUCT_OUT, give one with -b (mka boottarball)"
+fi
+[ -f "$BOOT_TAR" ] || die "$BOOT_TAR not found"
+[ -f "$SYSTEM_IMG" ] || die "$SYSTEM_IMG not found, give one with -s (mka systemimage)"
+if [ -z "$OUT" ]; then
+    if [ -d "$PRODUCT_OUT" ]; then OUT="$PRODUCT_OUT/zerow-sdcard.img"; else OUT="zerow-sdcard.img"; fi
+fi
 
 if command -v file >/dev/null && file "$SYSTEM_IMG" | grep -qi sparse; then
     die "$SYSTEM_IMG is a sparse image, set TARGET_USERIMAGES_SPARSE_EXT_DISABLED := true"
@@ -82,6 +94,15 @@ STRIP=0
 tar -tf "$BOOT_TAR" | head -1 | grep -q '^\(\./\)\?boot/' && STRIP=1
 tar -xf "$BOOT_TAR" -C "$WORK/boot" --strip-components=$STRIP
 cp "$FW_DIR/bootcode.bin" "$FW_DIR/start.elf" "$FW_DIR/fixup.dat" "$WORK/boot/"
+[ -f "$FW_DIR/LICENCE.broadcom" ] && cp "$FW_DIR/LICENCE.broadcom" "$WORK/boot/"
+for f in "$FW_DIR"/start*.elf "$FW_DIR"/fixup*.dat; do
+    [ -f "$f" ] && cp "$f" "$WORK/boot/"
+done
+if grep -q '^[[:space:]]*start_x=1' "$WORK/boot/config.txt"; then
+    for f in start_x.elf fixup_x.dat; do
+        [ -f "$WORK/boot/$f" ] || die "config.txt sets start_x=1 but $f is not in $FW_DIR"
+    done
+fi
 for f in kernel ramdisk.img config.txt cmdline.txt; do
     [ -e "$WORK/boot/$f" ] || die "$f missing from the boot tarball"
 done
